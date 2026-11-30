@@ -1,11 +1,12 @@
-import express, { type Express } from 'express';
-import { healthRouter } from './routes/health.routes.js';
+import cors from "cors";
+import express from "express";
+import helmet from "helmet";
+import { healthRouter } from "./routes/health.routes.js";
 
-export function createApp(): Express {
-  const app = express();
+export const app = express();
 
-  app.use(express.json());
-  app.use(healthRouter);
+app.use(helmet());
+app.use(cors());
+app.use(express.json());
 
-  return app;
-}
+app.use("/health", healthRouter);
