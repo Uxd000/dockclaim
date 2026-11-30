@@ -56,7 +56,6 @@ export const requireAuth: RequestHandler = async (
     return;
   }
 
-  // Verify the user still exists and is active.
   const user = await prisma.user.findFirst({
     where: {
       id: identity.userId,
@@ -82,7 +81,7 @@ export const requireAuth: RequestHandler = async (
     return;
   }
 
-  req.auth = {
+  req.dockClaimAuth = {
     userId: user.id,
     organizationId: user.organizationId,
     name: user.name,

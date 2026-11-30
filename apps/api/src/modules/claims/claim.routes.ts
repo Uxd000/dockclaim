@@ -106,8 +106,8 @@ claimRouter.post("/", async (req, res) => {
 
   try {
     const result = await createClaimDraft({
-      organizationId: req.auth!.organizationId,
-      actorUserId: req.auth!.userId,
+      organizationId: req.dockClaimAuth!.organizationId,
+      actorUserId: req.dockClaimAuth!.userId,
       actorType: "HUMAN",
       input: parsed.data,
     });
@@ -150,7 +150,7 @@ claimRouter.get("/", async (req, res) => {
   }
 
   const claims = await listClaims(
-    req.auth!.organizationId,
+    req.dockClaimAuth!.organizationId,
     status,
   );
 
@@ -167,7 +167,7 @@ claimRouter.get("/", async (req, res) => {
 
 claimRouter.get("/:id", async (req, res) => {
   const claim = await getClaimById(
-    req.auth!.organizationId,
+    req.dockClaimAuth!.organizationId,
     req.params.id,
   );
 
@@ -205,8 +205,8 @@ claimRouter.patch("/:id", async (req, res) => {
 
   try {
     const claim = await updateClaimDetails({
-      organizationId: req.auth!.organizationId,
-      actorUserId: req.auth!.userId,
+      organizationId: req.dockClaimAuth!.organizationId,
+      actorUserId: req.dockClaimAuth!.userId,
       actorType: "HUMAN",
       claimId: req.params.id,
       input: parsed.data,
@@ -243,8 +243,8 @@ claimRouter.post("/:id/status", async (req, res) => {
 
   try {
     const claim = await transitionClaimStatus({
-      organizationId: req.auth!.organizationId,
-      actorUserId: req.auth!.userId,
+      organizationId: req.dockClaimAuth!.organizationId,
+      actorUserId: req.dockClaimAuth!.userId,
       actorType: "HUMAN",
       claimId: req.params.id,
       targetStatus: parsed.data.status,

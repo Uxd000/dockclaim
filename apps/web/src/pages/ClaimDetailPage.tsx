@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -35,26 +36,58 @@ export default function ClaimDetailPage() {
   const navigate = useNavigate();
 
   const [claim, setClaim] = useState<Claim | null>(null);
+  const [loadedClaimId, setLoadedClaimId] = useState<string | null>(null);
+
   const [requestedRemedy, setRequestedRemedy] = useState("");
   const [notes, setNotes] = useState("");
   const [assigneeName, setAssigneeName] = useState("");
 
-  const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [changingStatus, setChangingStatus] = useState(false);
 
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const loadClaim = useCallback(async () => {
-    if (!id) {
-      setError("Claim ID is missing.");
-      setLoading(false);
-      return;
-    }
+  const loading = Boolean(id) && loadedClaimId !== id;
 
-    setLoading(true);
-    setError("");
+  // Initial claim loading.
+  useEffect(() => {
+    if (!id) return;
+
+    let active = true;
+
+    getClaim(id)
+      .then(({ claim: currentClaim }) => {
+        if (!active) return;
+
+        setClaim(currentClaim);
+        setRequestedRemedy(currentClaim.requestedRemedy ?? "");
+        setNotes(currentClaim.notes ?? "");
+        setAssigneeName(currentClaim.assignee?.name ?? "");
+        setError("");
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+
+        setError(
+          err instanceof Error ? err.message : "Unable to load claim.",
+        );
+        setClaim(null);
+      })
+      .finally(() => {
+        if (active) {
+          setLoadedClaimId(id);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  // Refresh claim after an update or status transition.
+  const loadClaim = useCallback(async () => {
+    if (!id) return;
 
     try {
       const result = await getClaim(id);
@@ -64,19 +97,14 @@ export default function ClaimDetailPage() {
       setRequestedRemedy(currentClaim.requestedRemedy ?? "");
       setNotes(currentClaim.notes ?? "");
       setAssigneeName(currentClaim.assignee?.name ?? "");
+      setError("");
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Unable to load claim.",
       );
-      setClaim(null);
-    } finally {
-      setLoading(false);
+      throw err;
     }
   }, [id]);
-
-  useEffect(() => {
-    void loadClaim();
-  }, [loadClaim]);
 
   async function handleSave(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -127,6 +155,17 @@ export default function ClaimDetailPage() {
     }
   }
 
+  if (!id) {
+    return (
+      <div className="page-container">
+        <div className="error-message">Claim ID is missing.</div>
+        <Link to="/claims" className="text-link">
+          Back to claims
+        </Link>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="page-container empty-state">
@@ -154,7 +193,7 @@ export default function ClaimDetailPage() {
   return (
     <div className="page-container">
       <Link to="/claims" className="back-link">
-        ← Back to claims
+        Back to claims
       </Link>
 
       <div className="page-heading detail-heading">
@@ -163,7 +202,7 @@ export default function ClaimDetailPage() {
           <h1>{claim.claimNumber}</h1>
 
           <p className="muted">
-            {claim.supplier?.name ?? "Unknown supplier"} · PO{" "}
+            {claim.supplier?.name ?? "Unknown supplier"} - PO{" "}
             {claim.purchaseOrderNumber}
           </p>
         </div>
@@ -197,22 +236,22 @@ export default function ClaimDetailPage() {
 
             <div>
               <span>Ordered quantity</span>
-              <strong>{claim.orderedQuantity ?? "—"}</strong>
+              <strong>{claim.orderedQuantity ?? "--"}</strong>
             </div>
 
             <div>
               <span>Good quantity</span>
-              <strong>{claim.goodQuantity ?? "—"}</strong>
+              <strong>{claim.goodQuantity ?? "--"}</strong>
             </div>
 
             <div>
               <span>Damaged quantity</span>
-              <strong>{claim.damagedQuantity ?? "—"}</strong>
+              <strong>{claim.damagedQuantity ?? "--"}</strong>
             </div>
 
             <div>
               <span>Missing quantity</span>
-              <strong>{claim.missingQuantity ?? "—"}</strong>
+              <strong>{claim.missingQuantity ?? "--"}</strong>
             </div>
 
             <div>
@@ -259,7 +298,7 @@ export default function ClaimDetailPage() {
                 onChange={(event) =>
                   setRequestedRemedy(event.target.value)
                 }
-                placeholder="e.g. Credit note for ₹4,000"
+                placeholder="e.g. Credit note for Rs. 4,000"
               />
             </label>
 

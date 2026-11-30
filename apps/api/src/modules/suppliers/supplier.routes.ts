@@ -17,7 +17,7 @@ export const supplierRouter = Router();
 supplierRouter.use(requireAuth);
 
 supplierRouter.get("/", async (req, res) => {
-  const auth = req.auth!;
+  const auth = req.dockClaimAuth!;
 
   const suppliers = await listSuppliers(auth.organizationId);
 
@@ -25,7 +25,7 @@ supplierRouter.get("/", async (req, res) => {
 });
 
 supplierRouter.post("/", async (req, res) => {
-  const auth = req.auth!;
+  const auth = req.dockClaimAuth!;
 
   const parsed = createSupplierSchema.safeParse(req.body);
 

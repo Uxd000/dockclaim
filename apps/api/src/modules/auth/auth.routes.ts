@@ -42,6 +42,6 @@ authRouter.post("/login", async (req, res) => {
 // GET /api/auth/me
 authRouter.get("/me", requireAuth, (req, res) => {
   res.status(200).json({
-    user: req.auth,
+    user: req.dockClaimAuth,
   });
 });

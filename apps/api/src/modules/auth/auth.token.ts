@@ -9,9 +9,7 @@ function getJwtSecret(): Uint8Array {
   const secret = process.env.JWT_SECRET;
 
   if (!secret || Buffer.byteLength(secret, "utf8") < 32) {
-    throw new Error(
-      "JWT_SECRET must contain at least 32 bytes",
-    );
+    throw new Error("JWT_SECRET must contain at least 32 bytes");
   }
 
   return new TextEncoder().encode(secret);
@@ -21,6 +19,16 @@ type TokenUser = {
   id: string;
   organizationId: string;
 };
+
+async function verifyTokenPayload(token: string) {
+  const { payload } = await jwtVerify(token, getJwtSecret(), {
+    algorithms: ["HS256"],
+    issuer: JWT_ISSUER,
+    audience: JWT_AUDIENCE,
+  });
+
+  return payload;
+}
 
 export async function createAccessToken(user: TokenUser) {
   return new SignJWT({
@@ -36,15 +44,7 @@ export async function createAccessToken(user: TokenUser) {
 }
 
 export async function verifyAccessToken(token: string) {
-  const { payload } = await jwtVerify(
-    token,
-    getJwtSecret(),
-    {
-      algorithms: ["HS256"],
-      issuer: JWT_ISSUER,
-      audience: JWT_AUDIENCE,
-    },
-  );
+  const payload = await verifyTokenPayload(token);
 
   if (
     typeof payload.sub !== "string" ||
@@ -56,5 +56,23 @@ export async function verifyAccessToken(token: string) {
   return {
     userId: payload.sub,
     organizationId: payload.organizationId,
+  };
+}
+
+export async function verifyAccessTokenWithExpiry(token: string) {
+  const payload = await verifyTokenPayload(token);
+
+  if (
+    typeof payload.sub !== "string" ||
+    typeof payload.organizationId !== "string" ||
+    typeof payload.exp !== "number"
+  ) {
+    return null;
+  }
+
+  return {
+    userId: payload.sub,
+    organizationId: payload.organizationId,
+    expiresAt: payload.exp,
   };
 }
