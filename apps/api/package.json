@@ -13,7 +13,8 @@
     "prisma:generate": "prisma generate",
     "db:check": "tsx scripts/db-check.ts",
     "db:seed": "tsx scripts/seed.ts",
-    "test:unit": "node --import tsx --test tests/claims/claim-domain.test.ts"
+    "test:unit": "node --import tsx --test tests/claims/claim-domain.test.ts",
+    "db:claim-check": "tsx scripts/claim-service-check.ts"
   },
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
