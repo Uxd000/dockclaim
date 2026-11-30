@@ -1,3 +1,4 @@
+
 generator client {
   provider = "prisma-client"
   output   = "../src/generated/prisma"
@@ -40,6 +41,8 @@ enum AuditAction {
   SUPPLIER_RESPONSE_RECORDED
   CLAIM_RESOLVED
   CLAIM_REJECTED
+  CLAIM_DOCUMENT_CREATED
+  CLAIM_DOCUMENT_VERSION_CREATED
 }
 
 model Organization {
@@ -49,11 +52,13 @@ model Organization {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  users          User[]
-  suppliers      Supplier[]
-  claims         Claim[]
-  claimSequences ClaimSequence[]
-  auditEvents    AuditEvent[]
+  users                 User[]
+  suppliers             Supplier[]
+  claims                Claim[]
+  claimSequences        ClaimSequence[]
+  auditEvents           AuditEvent[]
+  claimDocuments        ClaimDocument[]
+  claimDocumentVersions ClaimDocumentVersion[]
 
   @@map("organizations")
 }
@@ -69,10 +74,11 @@ model User {
   createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
-  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  assignedClaims Claim[]      @relation("ClaimAssignee")
-  createdClaims  Claim[]      @relation("ClaimCreator")
-  auditEvents    AuditEvent[] @relation("AuditActor")
+  organization                 Organization             @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  assignedClaims               Claim[]                  @relation("ClaimAssignee")
+  createdClaims                Claim[]                  @relation("ClaimCreator")
+  auditEvents                  AuditEvent[]             @relation("AuditActor")
+  createdClaimDocumentVersions ClaimDocumentVersion[]   @relation("ClaimDocumentVersionCreator")
 
   @@index([organizationId])
   @@map("users")
@@ -118,7 +124,9 @@ model Claim {
   status              ClaimStatus @default(DRAFT)
   assigneeId          String?     @map("assignee_id") @db.Uuid
   createdById         String      @map("created_by_id") @db.Uuid
-  idempotencyKey      String?     @map("idempotency_key") @db.VarChar(128)
+
+  idempotencyKey        String? @map("idempotency_key") @db.VarChar(128)
+  idempotencyRequestHash String? @map("idempotency_request_hash") @db.Char(64)
 
   requestedRemedy     String?     @map("requested_remedy") @db.VarChar(500)
   notes               String?     @db.Text
@@ -131,6 +139,7 @@ model Claim {
   assignee     User?        @relation("ClaimAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
   createdBy    User         @relation("ClaimCreator", fields: [createdById], references: [id], onDelete: Restrict)
   auditEvents  AuditEvent[]
+  document     ClaimDocument?
 
   @@unique([organizationId, claimNumber])
   @@unique([organizationId, idempotencyKey])
@@ -169,4 +178,53 @@ model AuditEvent {
   @@index([claimId, createdAt])
   @@index([organizationId, createdAt])
   @@map("audit_events")
+}
+
+model ClaimDocument {
+  id                   String   @id @default(uuid()) @db.Uuid
+  organizationId       String   @map("organization_id") @db.Uuid
+  claimId              String   @unique @map("claim_id") @db.Uuid
+  currentVersionNumber Int      @default(1) @map("current_version_number")
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  organization Organization           @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  claim        Claim                  @relation(fields: [claimId], references: [id], onDelete: Cascade)
+  versions     ClaimDocumentVersion[]
+
+  @@index([organizationId])
+  @@map("claim_documents")
+}
+
+model ClaimDocumentVersion {
+  id             String @id @default(uuid()) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  documentId     String @map("document_id") @db.Uuid
+  versionNumber  Int    @map("version_number")
+
+  subject                 String  @db.VarChar(250)
+  recipientName           String? @map("recipient_name") @db.VarChar(180)
+  recipientEmail          String? @map("recipient_email") @db.VarChar(255)
+
+  openingStatement        String @map("opening_statement") @db.Text
+  incidentDescription     String @map("incident_description") @db.Text
+  discrepancySummary      String @map("discrepancy_summary") @db.Text
+  requestedResolutionText String @map("requested_resolution_text") @db.Text
+  closingStatement        String @map("closing_statement") @db.Text
+
+  evidenceChecklist String[] @default([]) @map("evidence_checklist")
+
+  actorType   AuditActorType @map("actor_type")
+  createdById String         @map("created_by_id") @db.Uuid
+  createdAt   DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  document     ClaimDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  createdBy User @relation("ClaimDocumentVersionCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@unique([documentId, versionNumber])
+  @@index([organizationId, createdAt])
+  @@map("claim_document_versions")
 }

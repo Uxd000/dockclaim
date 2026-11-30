@@ -1,5 +1,10 @@
+
 import { ClaimStatus } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
+
+// ============================================================
+// LIST CLAIMS
+// ============================================================
 
 export async function listClaims(
   organizationId: string,
@@ -24,12 +29,14 @@ export async function listClaims(
       status: true,
       createdAt: true,
       updatedAt: true,
+
       supplier: {
         select: {
           id: true,
           name: true,
         },
       },
+
       assignee: {
         select: {
           id: true,
@@ -39,6 +46,10 @@ export async function listClaims(
     },
   });
 }
+
+// ============================================================
+// GET CLAIM DETAILS, DOCUMENT AND AUDIT HISTORY
+// ============================================================
 
 export async function getClaimById(
   organizationId: string,
@@ -97,6 +108,54 @@ export async function getClaimById(
         },
       },
 
+      // Supplier communication document and its revision history.
+      document: {
+        select: {
+          id: true,
+          currentVersionNumber: true,
+          createdAt: true,
+          updatedAt: true,
+
+          versions: {
+            where: {
+              organizationId,
+            },
+            orderBy: {
+              versionNumber: "desc",
+            },
+            select: {
+              id: true,
+              versionNumber: true,
+
+              subject: true,
+              recipientName: true,
+              recipientEmail: true,
+
+              openingStatement: true,
+              incidentDescription: true,
+              discrepancySummary: true,
+              requestedResolutionText: true,
+              closingStatement: true,
+
+              evidenceChecklist: true,
+
+              actorType: true,
+              createdById: true,
+              createdAt: true,
+
+              createdBy: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      },
+
+      // Existing claim audit history.
       auditEvents: {
         orderBy: {
           createdAt: "desc",
@@ -107,6 +166,7 @@ export async function getClaimById(
           action: true,
           metadata: true,
           createdAt: true,
+
           actorUser: {
             select: {
               id: true,

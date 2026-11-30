@@ -1,3 +1,6 @@
+
+import { createHash } from "node:crypto";
+
 import {
   ClaimStatus,
   Prisma,
@@ -42,37 +45,79 @@ function normalizeName(value: string): string {
     .toLowerCase();
 }
 
+// ============================================================
+// CLAIM SELECTION
+// ============================================================
+
 const claimSelection = {
   id: true,
   claimNumber: true,
   purchaseOrderNumber: true,
   itemDescription: true,
+
   orderedQuantity: true,
   goodQuantity: true,
   damagedQuantity: true,
   missingQuantity: true,
   discrepancyQuantity: true,
+
   unitPrice: true,
   claimValue: true,
+
   status: true,
   requestedRemedy: true,
   notes: true,
+
+  idempotencyRequestHash: true,
+
   createdAt: true,
   updatedAt: true,
+
   supplier: {
     select: {
       id: true,
       name: true,
       normalizedName: true,
+      contactName: true,
       email: true,
       phone: true,
     },
   },
+
   assignee: {
     select: {
       id: true,
       name: true,
       email: true,
+    },
+  },
+
+  document: {
+    select: {
+      id: true,
+      currentVersionNumber: true,
+      versions: {
+        orderBy: {
+          versionNumber: "desc",
+        },
+        take: 1,
+        select: {
+          id: true,
+          versionNumber: true,
+          subject: true,
+          recipientName: true,
+          recipientEmail: true,
+          openingStatement: true,
+          incidentDescription: true,
+          discrepancySummary: true,
+          requestedResolutionText: true,
+          closingStatement: true,
+          evidenceChecklist: true,
+          actorType: true,
+          createdById: true,
+          createdAt: true,
+        },
+      },
     },
   },
 } as const;
@@ -81,34 +126,114 @@ type SelectedClaim = Prisma.ClaimGetPayload<{
   select: typeof claimSelection;
 }>;
 
-function requestMatchesExistingClaim(
-  existing: SelectedClaim,
+// ============================================================
+// IDEMPOTENCY
+// ============================================================
+
+/**
+ * Generate a deterministic SHA-256 fingerprint of the original
+ * normalized claim creation request.
+ *
+ * The document content is included so that reusing the same
+ * idempotency key with different document content creates a conflict.
+ *
+ * The idempotency key itself is deliberately excluded.
+ */
+function buildIdempotencyRequestHash(
   input: CreateClaimDraftInput,
-): boolean {
-  const requestedAssignee = input.assigneeName
-    ? normalizeName(input.assigneeName)
-    : null;
+): string {
+  const canonicalPayload = {
+    supplierName: normalizeName(input.supplierName),
 
-  const existingAssignee = existing.assignee
-    ? normalizeName(existing.assignee.name)
-    : null;
+    purchaseOrderNumber: input.purchaseOrderNumber,
+    itemDescription: input.itemDescription,
 
-  return (
-    existing.supplier.normalizedName ===
-      normalizeName(input.supplierName) &&
-    existing.purchaseOrderNumber === input.purchaseOrderNumber &&
-    existing.itemDescription === input.itemDescription &&
-    existing.orderedQuantity === input.orderedQuantity &&
-    existing.goodQuantity === input.goodQuantity &&
-    existing.damagedQuantity === input.damagedQuantity &&
-    existing.missingQuantity === input.missingQuantity &&
-    existing.unitPrice.equals(String(input.unitPrice)) &&
-    existingAssignee === requestedAssignee
-  );
+    orderedQuantity: input.orderedQuantity,
+    goodQuantity: input.goodQuantity,
+    damagedQuantity: input.damagedQuantity,
+    missingQuantity: input.missingQuantity,
+
+    unitPrice: new Prisma.Decimal(
+      String(input.unitPrice),
+    ).toFixed(2),
+
+    assigneeName: input.assigneeName
+      ? normalizeName(input.assigneeName)
+      : null,
+
+    requestedRemedy: input.requestedRemedy ?? null,
+
+    documentDraft: {
+      subject: input.documentDraft.subject,
+      openingStatement: input.documentDraft.openingStatement,
+      incidentDescription: input.documentDraft.incidentDescription,
+      requestedResolutionText:
+        input.documentDraft.requestedResolutionText,
+      closingStatement: input.documentDraft.closingStatement,
+      evidenceChecklist: input.documentDraft.evidenceChecklist,
+    },
+  };
+
+  return createHash("sha256")
+    .update(JSON.stringify(canonicalPayload))
+    .digest("hex");
+}
+
+/**
+ * Confirm that a repeated idempotency key represents the same
+ * original creation request.
+ */
+function assertSameIdempotencyRequest(
+  existing: Pick<SelectedClaim, "idempotencyRequestHash">,
+  requestedHash: string,
+): void {
+  if (
+    !existing.idempotencyRequestHash ||
+    existing.idempotencyRequestHash !== requestedHash
+  ) {
+    throw new ClaimServiceError(
+      "IDEMPOTENCY_CONFLICT",
+      "This idempotency key was already used for a different claim request.",
+      409,
+    );
+  }
 }
 
 // ============================================================
-// CREATE CLAIM DRAFT
+// DETERMINISTIC DOCUMENT CONTENT
+// ============================================================
+
+/**
+ * This summary is generated by DockClaim.
+ *
+ * Claude is responsible for natural-language communication.
+ * DockClaim remains responsible for quantities and financial values.
+ */
+function buildDiscrepancySummary(
+  input: CreateClaimDraftInput,
+): string {
+  const discrepancyQuantity =
+    input.damagedQuantity + input.missingQuantity;
+
+  const unitPrice = new Prisma.Decimal(
+    String(input.unitPrice),
+  );
+
+  const claimValue = unitPrice.mul(discrepancyQuantity);
+
+  return [
+    `Expected delivery quantity: ${input.orderedQuantity} units.`,
+    `Good units received: ${input.goodQuantity}.`,
+    `Damaged units: ${input.damagedQuantity}.`,
+    `Missing units: ${input.missingQuantity}.`,
+    `Total discrepancy: ${discrepancyQuantity} units.`,
+    `Unit price: INR ${unitPrice.toFixed(2)}.`,
+    `Estimated discrepancy value: INR ${claimValue.toFixed(2)}.`,
+  ].join(" ");
+}
+
+// ============================================================
+// CREATE CLAIM DRAFT AND SUPPLIER DOCUMENT
 // ============================================================
 
 export async function createClaimDraft(
@@ -119,6 +244,9 @@ export async function createClaimDraft(
   const supplierNormalizedName = normalizeName(input.supplierName);
 
   const financials = calculateClaimFinancials(input);
+
+  const idempotencyRequestHash =
+    buildIdempotencyRequestHash(input);
 
   const findExistingByIdempotencyKey = async (
     organizationId: string,
@@ -137,7 +265,8 @@ export async function createClaimDraft(
 
   try {
     return await prisma.$transaction(async (tx) => {
-      // 1. Verify the acting user belongs to this organization.
+      // 1. Verify that the acting user belongs to the organization.
+
       const actor = await tx.user.findFirst({
         where: {
           id: command.actorUserId,
@@ -157,7 +286,35 @@ export async function createClaimDraft(
         );
       }
 
-      // 2. Resolve an existing supplier.
+      // 2. Check idempotency before resolving mutable supplier
+      // or assignee information.
+
+      if (input.idempotencyKey) {
+        const existing = await tx.claim.findUnique({
+          where: {
+            organizationId_idempotencyKey: {
+              organizationId: command.organizationId,
+              idempotencyKey: input.idempotencyKey,
+            },
+          },
+          select: claimSelection,
+        });
+
+        if (existing) {
+          assertSameIdempotencyRequest(
+            existing,
+            idempotencyRequestHash,
+          );
+
+          return {
+            claim: existing,
+            idempotentReplay: true,
+          };
+        }
+      }
+
+      // 3. Resolve an existing supplier.
+
       const supplier = await tx.supplier.findUnique({
         where: {
           organizationId_normalizedName: {
@@ -183,7 +340,8 @@ export async function createClaimDraft(
         );
       }
 
-      // 3. Resolve the assignee, if provided.
+      // 4. Resolve the assignee, if provided.
+
       let assigneeId: string | null = null;
 
       if (input.assigneeName) {
@@ -222,35 +380,8 @@ export async function createClaimDraft(
         assigneeId = matches[0]!.id;
       }
 
-      // 4. Check for an existing idempotent request.
-      if (input.idempotencyKey) {
-        const existing = await tx.claim.findUnique({
-          where: {
-            organizationId_idempotencyKey: {
-              organizationId: command.organizationId,
-              idempotencyKey: input.idempotencyKey,
-            },
-          },
-          select: claimSelection,
-        });
-
-        if (existing) {
-          if (!requestMatchesExistingClaim(existing, input)) {
-            throw new ClaimServiceError(
-              "IDEMPOTENCY_CONFLICT",
-              "This idempotency key was already used for a different claim request.",
-              409,
-            );
-          }
-
-          return {
-            claim: existing,
-            idempotentReplay: true,
-          };
-        }
-      }
-
       // 5. Generate a claim number using an atomic sequence.
+
       const year = new Date().getUTCFullYear();
 
       const sequence = await tx.claimSequence.upsert({
@@ -275,8 +406,10 @@ export async function createClaimDraft(
       const claimNumber =
         `DC-${year}-${String(sequence.lastValue).padStart(3, "0")}`;
 
-      // 6. Persist the claim.
-      const claim = await tx.claim.create({
+      // 6. Create the claim.
+      // DockClaim calculates the financial values independently.
+
+      const createdClaim = await tx.claim.create({
         data: {
           organizationId: command.organizationId,
           claimNumber,
@@ -297,15 +430,82 @@ export async function createClaimDraft(
           createdById: actor.id,
 
           idempotencyKey: input.idempotencyKey ?? null,
+          idempotencyRequestHash: input.idempotencyKey
+            ? idempotencyRequestHash
+            : null,
+
+          requestedRemedy: input.requestedRemedy ?? null,
         },
-        select: claimSelection,
+        select: {
+          id: true,
+          claimNumber: true,
+        },
       });
 
-      // 7. Record claim creation in the audit trail.
+      // 7. Generate the discrepancy summary using DockClaim's
+      // deterministic business logic.
+
+      const discrepancySummary =
+        buildDiscrepancySummary(input);
+
+      // 8. Create the supplier communication document and
+      // its initial immutable version.
+      //
+      // Both records are part of the same transaction as the claim.
+
+      const document = await tx.claimDocument.create({
+        data: {
+          organizationId: command.organizationId,
+          claimId: createdClaim.id,
+          currentVersionNumber: 1,
+
+          versions: {
+            create: {
+              organizationId: command.organizationId,
+              versionNumber: 1,
+
+              subject: input.documentDraft.subject,
+
+              // Contact information comes from the existing supplier.
+              recipientName:
+                supplier.contactName ?? supplier.name,
+
+              recipientEmail: supplier.email,
+
+              openingStatement:
+                input.documentDraft.openingStatement,
+
+              incidentDescription:
+                input.documentDraft.incidentDescription,
+
+              // Never trust Claude to calculate financial values.
+              discrepancySummary,
+
+              requestedResolutionText:
+                input.documentDraft.requestedResolutionText,
+
+              closingStatement:
+                input.documentDraft.closingStatement,
+
+              evidenceChecklist:
+                input.documentDraft.evidenceChecklist,
+
+              actorType: command.actorType,
+              createdById: actor.id,
+            },
+          },
+        },
+        select: {
+          id: true,
+        },
+      });
+
+      // 9. Record claim creation in the audit trail.
+
       await tx.auditEvent.create({
         data: {
           organizationId: command.organizationId,
-          claimId: claim.id,
+          claimId: createdClaim.id,
           actorType: command.actorType,
           actorUserId: actor.id,
           action: "CLAIM_CREATED",
@@ -318,30 +518,82 @@ export async function createClaimDraft(
         },
       });
 
-      // Record the initial assignment separately.
-      if (assigneeId && claim.assignee) {
+      // 10. Record initial assignment.
+
+      if (assigneeId) {
         await tx.auditEvent.create({
           data: {
             organizationId: command.organizationId,
-            claimId: claim.id,
+            claimId: createdClaim.id,
             actorType: command.actorType,
             actorUserId: actor.id,
             action: "CLAIM_ASSIGNED",
             metadata: {
               assigneeId,
-              assigneeName: claim.assignee.name,
+              assigneeName: input.assigneeName ?? null,
             },
           },
         });
       }
 
+      // 11. Record document creation.
+
+      await tx.auditEvent.create({
+        data: {
+          organizationId: command.organizationId,
+          claimId: createdClaim.id,
+          actorType: command.actorType,
+          actorUserId: actor.id,
+          action: "CLAIM_DOCUMENT_CREATED",
+          metadata: {
+            documentId: document.id,
+            source: command.actorType,
+            versionNumber: 1,
+          },
+        },
+      });
+
+      // 12. Record initial document version creation.
+
+      await tx.auditEvent.create({
+        data: {
+          organizationId: command.organizationId,
+          claimId: createdClaim.id,
+          actorType: command.actorType,
+          actorUserId: actor.id,
+          action: "CLAIM_DOCUMENT_VERSION_CREATED",
+          metadata: {
+            documentId: document.id,
+            versionNumber: 1,
+            source: command.actorType,
+          },
+        },
+      });
+
+      // 13. Retrieve the actual persisted claim and its latest
+      // document version before returning the transaction result.
+
+      const persistedClaim = await tx.claim.findUnique({
+        where: {
+          id: createdClaim.id,
+        },
+        select: claimSelection,
+      });
+
+      if (!persistedClaim) {
+        throw new Error(
+          "Claim could not be retrieved after creation.",
+        );
+      }
+
       return {
-        claim,
+        claim: persistedClaim,
         idempotentReplay: false,
       };
     });
   } catch (error) {
-    // Handle concurrent duplicate requests.
+    // 14. Handle concurrent requests using the same idempotency key.
+
     if (
       input.idempotencyKey &&
       error instanceof Prisma.PrismaClientKnownRequestError &&
@@ -353,13 +605,10 @@ export async function createClaimDraft(
       );
 
       if (existing) {
-        if (!requestMatchesExistingClaim(existing, input)) {
-          throw new ClaimServiceError(
-            "IDEMPOTENCY_CONFLICT",
-            "This idempotency key was already used for a different claim request.",
-            409,
-          );
-        }
+        assertSameIdempotencyRequest(
+          existing,
+          idempotencyRequestHash,
+        );
 
         return {
           claim: existing,
@@ -381,6 +630,7 @@ export async function transitionClaimStatus(
 ) {
   return prisma.$transaction(async (tx) => {
     // 1. Verify the acting user.
+
     const actor = await tx.user.findFirst({
       where: {
         id: command.actorUserId,
@@ -401,6 +651,7 @@ export async function transitionClaimStatus(
     }
 
     // 2. Find the claim within the organization.
+
     const existingClaim = await tx.claim.findFirst({
       where: {
         id: command.claimId,
@@ -422,6 +673,7 @@ export async function transitionClaimStatus(
     }
 
     // 3. Validate the requested transition.
+
     if (
       !isAllowedClaimTransition(
         existingClaim.status,
@@ -436,6 +688,7 @@ export async function transitionClaimStatus(
     }
 
     // 4. Update only if the status has not changed concurrently.
+
     const updateResult = await tx.claim.updateMany({
       where: {
         id: existingClaim.id,
@@ -456,6 +709,7 @@ export async function transitionClaimStatus(
     }
 
     // 5. Record the status change in the audit trail.
+
     await tx.auditEvent.create({
       data: {
         organizationId: command.organizationId,
@@ -474,6 +728,7 @@ export async function transitionClaimStatus(
     });
 
     // 6. Return the updated claim.
+
     const updatedClaim = await tx.claim.findFirst({
       where: {
         id: existingClaim.id,

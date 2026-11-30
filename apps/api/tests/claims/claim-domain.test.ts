@@ -1,3 +1,4 @@
+
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -17,12 +18,31 @@ const validInput = {
   supplierName: "ABC Components",
   purchaseOrderNumber: "PO-104",
   itemDescription: "Bearings",
+
   orderedQuantity: 100,
   goodQuantity: 96,
   damagedQuantity: 2,
   missingQuantity: 2,
+
   unitPrice: "1000.00",
   assigneeName: "Rahul",
+
+  requestedRemedy: "Credit note",
+
+  documentDraft: {
+    subject: "Discrepancy claim - PO-104",
+    openingStatement: "Dear ABC Components,",
+    incidentDescription:
+      "During inspection of the delivery, we identified damaged and missing bearings.",
+    requestedResolutionText:
+      "We request a credit note for the affected units.",
+    closingStatement: "Regards, DockClaim Operations",
+    evidenceChecklist: [
+      "Purchase order copy",
+      "Goods received note",
+      "Photographs of damaged units",
+    ],
+  },
 };
 
 // ============================================================
@@ -52,10 +72,19 @@ test("supports decimal unit prices accurately", () => {
 // CLAIM VALIDATION TESTS
 // ============================================================
 
-test("rejects quantities exceeding ordered quantity", () => {
+test("rejects quantities exceeding expected delivery quantity", () => {
   const result = createClaimDraftInputSchema.safeParse({
     ...validInput,
     goodQuantity: 98,
+  });
+
+  assert.equal(result.success, false);
+});
+
+test("rejects partially unaccounted delivery quantities", () => {
+  const result = createClaimDraftInputSchema.safeParse({
+    ...validInput,
+    goodQuantity: 95,
   });
 
   assert.equal(result.success, false);
@@ -86,6 +115,16 @@ test("rejects unit prices with more than two decimal places", () => {
     ...validInput,
     unitPrice: "1000.257",
   });
+
+  assert.equal(result.success, false);
+});
+
+test("requires a supplier communication document", () => {
+  const inputWithoutDocument = { ...validInput };
+  Reflect.deleteProperty(inputWithoutDocument, "documentDraft");
+
+  const result =
+    createClaimDraftInputSchema.safeParse(inputWithoutDocument);
 
   assert.equal(result.success, false);
 });

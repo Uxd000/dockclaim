@@ -1,9 +1,18 @@
+
 import { Router, type Response } from "express";
 import { z } from "zod";
 
 import type { ClaimStatus } from "../../generated/prisma/client.js";
 
 import { requireAuth } from "../../middleware/require-auth.js";
+
+import {
+  createClaimDocumentVersion,
+} from "./claim.document.service.js";
+
+import {
+  updateClaimDocumentSchema,
+} from "./claim.document.schema.js";
 
 import {
   createClaimDraft,
@@ -162,7 +171,7 @@ claimRouter.get("/", async (req, res) => {
 
 // ============================================================
 // GET /api/claims/:id
-// GET CLAIM DETAILS AND AUDIT HISTORY
+// GET CLAIM DETAILS, DOCUMENT AND AUDIT HISTORY
 // ============================================================
 
 claimRouter.get("/:id", async (req, res) => {
@@ -182,6 +191,44 @@ claimRouter.get("/:id", async (req, res) => {
   }
 
   res.status(200).json({ claim });
+});
+
+// ============================================================
+// PATCH /api/claims/:id/document
+// CREATE A NEW SUPPLIER DOCUMENT VERSION
+// ============================================================
+
+claimRouter.patch("/:id/document", async (req, res) => {
+  const parsed = updateClaimDocumentSchema.safeParse(req.body);
+
+  if (!parsed.success) {
+    res.status(400).json({
+      error: {
+        code: "VALIDATION_ERROR",
+        message: "Invalid supplier document update.",
+        details: parsed.error.flatten().fieldErrors,
+      },
+    });
+    return;
+  }
+
+  try {
+    const result = await createClaimDocumentVersion({
+      organizationId: req.dockClaimAuth!.organizationId,
+      actorUserId: req.dockClaimAuth!.userId,
+      claimId: req.params.id,
+      input: parsed.data,
+    });
+
+    res.status(201).json({
+      success: true,
+      document: result,
+    });
+  } catch (error) {
+    if (respondWithClaimError(res, error)) return;
+
+    throw error;
+  }
 });
 
 // ============================================================

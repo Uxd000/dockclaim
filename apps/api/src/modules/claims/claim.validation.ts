@@ -1,3 +1,4 @@
+
 import { z } from "zod";
 import { Prisma } from "../../generated/prisma/client.js";
 import {
@@ -31,6 +32,35 @@ const unitPriceSchema = z
     }
   });
 
+/**
+ * Claude-generated supplier communication.
+ *
+ * Supplier contact details and discrepancy figures are deliberately
+ * excluded. They are retrieved or calculated by DockClaim.
+ */
+export const claimDocumentDraftSchema = z.object({
+  subject: z.string().trim().min(3).max(250),
+
+  openingStatement: z.string().trim().min(2).max(2000),
+
+  incidentDescription: z.string().trim().min(10).max(5000),
+
+  requestedResolutionText: z.string().trim().min(10).max(3000),
+
+  closingStatement: z.string().trim().min(2).max(1000),
+
+  evidenceChecklist: z
+    .array(
+      z.string().trim().min(2).max(200),
+    )
+    .max(12)
+    .default([]),
+});
+
+export type ClaimDocumentDraftInput = z.infer<
+  typeof claimDocumentDraftSchema
+>;
+
 export const createClaimDraftInputSchema = z
   .object({
     supplierName: z.string().trim().min(2).max(180),
@@ -39,6 +69,7 @@ export const createClaimDraftInputSchema = z
 
     itemDescription: z.string().trim().min(1).max(200),
 
+    // Expected quantity for this specific delivery.
     orderedQuantity: z
       .number()
       .int()
@@ -67,10 +98,20 @@ export const createClaimDraftInputSchema = z
 
     assigneeName: z.string().trim().min(1).max(120).optional(),
 
-    idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    requestedRemedy: z.string().trim().min(1).max(500).optional(),
+
+    // Every new claim must have an editable supplier communication draft.
+    documentDraft: claimDocumentDraftSchema,
+
+    idempotencyKey: z
+      .string()
+      .trim()
+      .min(1)
+      .max(128)
+      .optional(),
   })
   .superRefine((input, ctx) => {
-    const receivedQuantity =
+    const accountedQuantity =
       input.goodQuantity +
       input.damagedQuantity +
       input.missingQuantity;
@@ -78,12 +119,13 @@ export const createClaimDraftInputSchema = z
     const discrepancyQuantity =
       input.damagedQuantity + input.missingQuantity;
 
-    if (receivedQuantity > input.orderedQuantity) {
+    // Every unit in the expected delivery must be accounted for.
+    if (accountedQuantity !== input.orderedQuantity) {
       ctx.addIssue({
         code: "custom",
         path: ["goodQuantity"],
         message:
-          "Good, damaged and missing quantities cannot exceed ordered quantity",
+          "Good, damaged and missing quantities must equal the expected delivery quantity.",
       });
     }
 
@@ -91,10 +133,11 @@ export const createClaimDraftInputSchema = z
       ctx.addIssue({
         code: "custom",
         path: ["damagedQuantity"],
-        message: "A claim must contain at least one discrepancy",
+        message: "A claim must contain at least one discrepancy.",
       });
     }
 
+    // Financial validation remains deterministic and server-side.
     const unitPrice = new Prisma.Decimal(String(input.unitPrice));
 
     const claimValue = unitPrice.mul(discrepancyQuantity);
@@ -103,7 +146,7 @@ export const createClaimDraftInputSchema = z
       ctx.addIssue({
         code: "custom",
         path: ["unitPrice"],
-        message: "Calculated claim value exceeds the supported limit",
+        message: "Calculated claim value exceeds the supported limit.",
       });
     }
   });

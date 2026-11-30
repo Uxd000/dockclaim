@@ -1,6 +1,18 @@
+
 import { getToken } from "../auth/auth";
 
-const API_BASE = "/api";
+// Set VITE_API_BASE_URL to the backend origin in production.
+// When unset, the existing relative /api URL is used.
+const configuredApiBase =
+  import.meta.env.VITE_API_BASE_URL?.trim().replace(/\/+$/, "");
+
+const API_BASE = configuredApiBase
+  ? `${configuredApiBase}/api`
+  : "/api";
+
+// ============================================================
+// SHARED TYPES
+// ============================================================
 
 export type ClaimStatus =
   | "DRAFT"
@@ -8,6 +20,8 @@ export type ClaimStatus =
   | "SUPPLIER_RESPONDED"
   | "RESOLVED"
   | "REJECTED";
+
+export type ActorType = "HUMAN" | "MCP" | "SYSTEM";
 
 export interface Supplier {
   id: string;
@@ -20,26 +34,92 @@ export interface Assignee {
   email?: string;
 }
 
+// ============================================================
+// SUPPLIER COMMUNICATION DOCUMENT
+// ============================================================
+
+export interface ClaimDocumentVersion {
+  id: string;
+  versionNumber: number;
+
+  subject: string;
+  recipientName: string | null;
+  recipientEmail: string | null;
+
+  openingStatement: string;
+  incidentDescription: string;
+  discrepancySummary: string;
+  requestedResolutionText: string;
+  closingStatement: string;
+
+  evidenceChecklist: string[];
+
+  actorType: ActorType;
+  createdById: string;
+  createdAt: string;
+
+  createdBy?: {
+    id: string;
+    name: string;
+    email: string;
+  } | null;
+}
+
+export interface ClaimDocument {
+  id: string;
+  currentVersionNumber: number;
+  createdAt: string;
+  updatedAt: string;
+  versions: ClaimDocumentVersion[];
+}
+
+export interface ClaimDocumentUpdate {
+  expectedVersionNumber: number;
+
+  subject?: string;
+  openingStatement?: string;
+  incidentDescription?: string;
+  requestedResolutionText?: string;
+  closingStatement?: string;
+  evidenceChecklist?: string[];
+}
+
+// ============================================================
+// CLAIM
+// ============================================================
+
 export interface Claim {
   id: string;
   claimNumber: string;
   purchaseOrderNumber: string;
   itemDescription: string;
+
   orderedQuantity?: number;
   goodQuantity?: number;
   damagedQuantity?: number;
   missingQuantity?: number;
+
   discrepancyQuantity: number;
   unitPrice?: string | number;
   claimValue: string | number;
+
   status: ClaimStatus;
+
   requestedRemedy?: string | null;
   notes?: string | null;
+
   createdAt: string;
   updatedAt?: string;
+
   supplier?: Supplier | null;
   assignee?: Assignee | null;
+
+  document?: ClaimDocument | null;
 }
+
+// ============================================================
+// API ERRORS
+// ============================================================
 
 interface ApiError {
   error?: {
@@ -47,6 +127,10 @@ interface ApiError {
     message?: string;
   };
 }
+
+// ============================================================
+// SHARED REQUEST HANDLER
+// ============================================================
 
 async function request<T>(
   path: string,
@@ -69,6 +153,7 @@ async function request<T>(
   });
 
   const responseText = await response.text();
+
   let data: unknown = {};
 
   if (responseText) {
@@ -81,18 +166,25 @@ async function request<T>(
 
   if (!response.ok) {
     const errorData = data as ApiError;
+
     throw new Error(
-      errorData.error?.message ?? `Request failed (${response.status})`,
+      errorData.error?.message ??
+        `Request failed (${response.status})`,
     );
   }
 
   return data as T;
 }
 
+// ============================================================
+// AUTHENTICATION
+// ============================================================
+
 export interface LoginResponse {
   accessToken: string;
   tokenType: string;
   expiresIn: number;
+
   user: {
     id: string;
     name: string;
@@ -112,7 +204,14 @@ export async function login(
   });
 }
 
-export async function getClaims(): Promise<{ claims: Claim[]; count: number }> {
+// ============================================================
+// CLAIM OPERATIONS
+// ============================================================
+
+export async function getClaims(): Promise<{
+  claims: Claim[];
+  count: number;
+}> {
   return request("/claims");
 }
 
@@ -143,5 +242,26 @@ export async function changeClaimStatus(
   return request(`/claims/${id}/status`, {
     method: "POST",
     body: JSON.stringify({ status }),
+  });
+}
+
+// ============================================================
+// SUPPLIER COMMUNICATION DOCUMENT OPERATIONS
+// ============================================================
+
+export async function updateClaimDocument(
+  claimId: string,
+  updates: ClaimDocumentUpdate,
+): Promise<{
+  success: boolean;
+  document: {
+    documentId: string;
+    currentVersionNumber: number;
+    version: ClaimDocumentVersion;
+  };
+}> {
+  return request(`/claims/${claimId}/document`, {
+    method: "PATCH",
+    body: JSON.stringify(updates),
   });
 }

@@ -1,10 +1,6 @@
-import {
-  McpServer,
-} from "@modelcontextprotocol/server";
 
-import type {
-  AuthInfo,
-} from "@modelcontextprotocol/server";
+import { McpServer } from "@modelcontextprotocol/server";
+import type { AuthInfo } from "@modelcontextprotocol/server";
 
 import * as z from "zod/v4";
 
@@ -14,6 +10,10 @@ import {
   getClaimById,
   listClaims,
 } from "../claims/claim.read.service.js";
+
+// ============================================================
+// AUTHENTICATED PRINCIPAL
+// ============================================================
 
 type Principal = {
   userId: string;
@@ -36,6 +36,10 @@ function getPrincipal(authInfo?: AuthInfo): Principal | null {
     organizationId: extra.organizationId,
   };
 }
+
+// ============================================================
+// MCP RESPONSE HELPERS
+// ============================================================
 
 function successResult(data: unknown) {
   return {
@@ -88,6 +92,10 @@ function caughtErrorResult(error: unknown) {
   return errorResult("The request could not be completed.");
 }
 
+// ============================================================
+// SHARED SCHEMAS
+// ============================================================
+
 const claimStatusSchema = z.enum([
   "DRAFT",
   "SUBMITTED",
@@ -95,6 +103,31 @@ const claimStatusSchema = z.enum([
   "RESOLVED",
   "REJECTED",
 ]);
+
+const documentDraftSchema = z.object({
+  subject: z.string().trim().min(3).max(250),
+
+  openingStatement: z.string().trim().min(2).max(2000),
+
+  incidentDescription: z.string().trim().min(10).max(5000),
+
+  requestedResolutionText: z
+    .string()
+    .trim()
+    .min(10)
+    .max(3000),
+
+  closingStatement: z.string().trim().min(2).max(1000),
+
+  evidenceChecklist: z
+    .array(z.string().trim().min(2).max(200))
+    .max(12)
+    .optional(),
+});
+
+// ============================================================
+// MCP SERVER
+// ============================================================
 
 export function createDockClaimMcpServer(authInfo?: AuthInfo) {
   const server = new McpServer({
@@ -105,24 +138,30 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
   const principal = getPrincipal(authInfo);
 
   // ----------------------------------------------------------
-  // TOOL 1: CREATE SUPPLIER CLAIM DRAFT
+  // TOOL 1: CREATE SUPPLIER CLAIM AND COMMUNICATION DOCUMENT
   // ----------------------------------------------------------
 
   server.registerTool(
     "create_supplier_claim_draft",
     {
       description:
-        "Create a draft supplier discrepancy claim in DockClaim. " +
-        "The application validates the supplier, quantities, and assignee, " +
-        "then calculates the discrepancy and recovery value. " +
-        "Use the same idempotencyKey when retrying the same creation request.",
-      inputSchema: z.object({
+        "Create a draft supplier discrepancy claim in DockClaim " +
+        "and persist a professional supplier communication document. " +
+        "Claude should generate the natural-language document content. " +
+        "DockClaim independently validates quantities and calculates " +
+        "the discrepancy and recovery value. Supplier contact details " +
+        "are obtained from DockClaim's supplier records. " +
+        "The claim and initial document version are created atomically. " +
+        "Use the same idempotencyKey when retrying the exact same request.",
+
+      inputSchema: {
         supplierName: z.string().trim().min(2).max(180),
 
         purchaseOrderNumber: z.string().trim().min(1).max(80),
 
         itemDescription: z.string().trim().min(1).max(200),
 
+        // Expected quantity for this specific delivery.
         orderedQuantity: z.number().int().positive(),
 
         goodQuantity: z.number().int().min(0),
@@ -138,8 +177,12 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
 
         assigneeName: z.string().trim().min(1).max(120).optional(),
 
+        requestedRemedy: z.string().trim().min(1).max(500).optional(),
+
+        documentDraft: documentDraftSchema,
+
         idempotencyKey: z.string().trim().min(1).max(128),
-      }),
+      },
     },
     async (input) => {
       if (!principal) {
@@ -151,6 +194,7 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
           organizationId: principal.organizationId,
           actorUserId: principal.userId,
           actorType: "MCP",
+
           input: {
             supplierName: input.supplierName,
             purchaseOrderNumber: input.purchaseOrderNumber,
@@ -162,19 +206,42 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
             missingQuantity: input.missingQuantity,
 
             unitPrice: input.unitPrice,
+
             idempotencyKey: input.idempotencyKey,
 
             ...(input.assigneeName
               ? { assigneeName: input.assigneeName }
               : {}),
+
+            ...(input.requestedRemedy
+              ? { requestedRemedy: input.requestedRemedy }
+              : {}),
+
+            documentDraft: {
+              subject: input.documentDraft.subject,
+              openingStatement:
+                input.documentDraft.openingStatement,
+              incidentDescription:
+                input.documentDraft.incidentDescription,
+              requestedResolutionText:
+                input.documentDraft.requestedResolutionText,
+              closingStatement:
+                input.documentDraft.closingStatement,
+              evidenceChecklist:
+                input.documentDraft.evidenceChecklist ?? [],
+            },
           },
         });
 
         const claim = result.claim;
 
+        const latestDocumentVersion =
+          claim.document?.versions[0] ?? null;
+
         return successResult({
           success: true,
           idempotentReplay: result.idempotentReplay,
+
           claim: {
             id: claim.id,
             claimNumber: claim.claimNumber,
@@ -194,8 +261,11 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
             missingQuantity: claim.missingQuantity,
 
             discrepancyQuantity: claim.discrepancyQuantity,
+
             unitPrice: claim.unitPrice.toString(),
             claimValue: claim.claimValue.toString(),
+
+            requestedRemedy: claim.requestedRemedy,
 
             assignee: claim.assignee
               ? {
@@ -206,6 +276,15 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
 
             createdAt: claim.createdAt.toISOString(),
           },
+
+          document: claim.document
+            ? {
+                id: claim.document.id,
+                currentVersionNumber:
+                  claim.document.currentVersionNumber,
+                currentVersion: latestDocumentVersion,
+              }
+            : null,
         });
       } catch (error) {
         return caughtErrorResult(error);
@@ -223,9 +302,10 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
       description:
         "List supplier discrepancy claims belonging to the authenticated organization. " +
         "An optional status can filter the results.",
-      inputSchema: z.object({
+
+      inputSchema: {
         status: claimStatusSchema.optional(),
-      }),
+      },
     },
     async (input) => {
       if (!principal) {
@@ -241,6 +321,7 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
         return successResult({
           success: true,
           count: claims.length,
+
           claims: claims.map((claim) => ({
             id: claim.id,
             claimNumber: claim.claimNumber,
@@ -261,17 +342,20 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
   );
 
   // ----------------------------------------------------------
-  // TOOL 3: GET SUPPLIER CLAIM
+  // TOOL 3: GET SUPPLIER CLAIM AND DOCUMENT HISTORY
   // ----------------------------------------------------------
 
   server.registerTool(
     "get_supplier_claim",
     {
       description:
-        "Get the full details and audit history of a supplier claim by its claim ID.",
-      inputSchema: z.object({
+        "Retrieve a supplier discrepancy claim, its editable supplier " +
+        "communication document, document version history and audit history. " +
+        "Use this tool to inspect the latest human-edited document version.",
+
+      inputSchema: {
         claimId: z.string().uuid(),
-      }),
+      },
     },
     async (input) => {
       if (!principal) {
@@ -288,9 +372,20 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
           return errorResult("Claim not found.");
         }
 
+        const {
+          unitPrice,
+          claimValue,
+          ...claimData
+        } = claim;
+
         return successResult({
           success: true,
-          claim,
+
+          claim: {
+            ...claimData,
+            unitPrice: unitPrice.toString(),
+            claimValue: claimValue.toString(),
+          },
         });
       } catch (error) {
         return caughtErrorResult(error);
