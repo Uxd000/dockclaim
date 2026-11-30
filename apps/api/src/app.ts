@@ -7,6 +7,10 @@ import helmet from "helmet";
 import { healthRouter } from "./routes/health.routes.js";
 import { authRouter } from "./modules/auth/auth.routes.js";
 
+import { claimRouter } from "./modules/claims/claim.routes.js";
+
+import { supplierRouter } from "./modules/suppliers/supplier.routes.js";
+
 export const app = express();
 
 app.use(helmet());
@@ -15,6 +19,8 @@ app.use(express.json({ limit: "32kb" }));
 
 app.use("/health", healthRouter);
 app.use("/api/auth", authRouter);
+app.use("/api/suppliers", supplierRouter);
+app.use("/api/claims", claimRouter);
 
 const errorHandler: ErrorRequestHandler = (
   error,
