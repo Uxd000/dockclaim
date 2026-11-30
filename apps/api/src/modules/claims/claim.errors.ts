@@ -4,7 +4,10 @@ export type ClaimErrorCode =
   | "SUPPLIER_INACTIVE"
   | "ASSIGNEE_NOT_FOUND"
   | "ASSIGNEE_AMBIGUOUS"
-  | "IDEMPOTENCY_CONFLICT";
+  | "IDEMPOTENCY_CONFLICT"
+  | "CLAIM_NOT_FOUND"
+  | "INVALID_STATUS_TRANSITION"
+  | "CLAIM_STATE_CONFLICT";
 
 export class ClaimServiceError extends Error {
   constructor(

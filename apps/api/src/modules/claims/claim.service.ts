@@ -1,11 +1,21 @@
-import { Prisma } from "../../generated/prisma/client.js";
+import {
+  ClaimStatus,
+  Prisma,
+} from "../../generated/prisma/client.js";
+
 import { prisma } from "../../lib/prisma.js";
 
 import { calculateClaimFinancials } from "./claim.calculations.js";
+
 import {
   createClaimDraftInputSchema,
   type CreateClaimDraftInput,
 } from "./claim.validation.js";
+
+import {
+  getClaimTransitionAuditAction,
+  isAllowedClaimTransition,
+} from "./claim.transitions.js";
 
 import { ClaimServiceError } from "./claim.errors.js";
 
@@ -14,6 +24,14 @@ type CreateClaimDraftCommand = {
   actorUserId: string;
   actorType: "HUMAN" | "MCP";
   input: unknown;
+};
+
+type TransitionClaimCommand = {
+  organizationId: string;
+  actorUserId: string;
+  actorType: "HUMAN" | "MCP";
+  claimId: string;
+  targetStatus: ClaimStatus;
 };
 
 function normalizeName(value: string): string {
@@ -88,6 +106,10 @@ function requestMatchesExistingClaim(
     existingAssignee === requestedAssignee
   );
 }
+
+// ============================================================
+// CREATE CLAIM DRAFT
+// ============================================================
 
 export async function createClaimDraft(
   command: CreateClaimDraftCommand,
@@ -348,4 +370,122 @@ export async function createClaimDraft(
 
     throw error;
   }
+}
+
+// ============================================================
+// CLAIM STATUS TRANSITIONS
+// ============================================================
+
+export async function transitionClaimStatus(
+  command: TransitionClaimCommand,
+) {
+  return prisma.$transaction(async (tx) => {
+    // 1. Verify the acting user.
+    const actor = await tx.user.findFirst({
+      where: {
+        id: command.actorUserId,
+        organizationId: command.organizationId,
+        isActive: true,
+      },
+      select: {
+        id: true,
+      },
+    });
+
+    if (!actor) {
+      throw new ClaimServiceError(
+        "ACTOR_NOT_FOUND",
+        "The acting user does not exist or is inactive.",
+        401,
+      );
+    }
+
+    // 2. Find the claim within the organization.
+    const existingClaim = await tx.claim.findFirst({
+      where: {
+        id: command.claimId,
+        organizationId: command.organizationId,
+      },
+      select: {
+        id: true,
+        claimNumber: true,
+        status: true,
+      },
+    });
+
+    if (!existingClaim) {
+      throw new ClaimServiceError(
+        "CLAIM_NOT_FOUND",
+        "Claim not found.",
+        404,
+      );
+    }
+
+    // 3. Validate the requested transition.
+    if (
+      !isAllowedClaimTransition(
+        existingClaim.status,
+        command.targetStatus,
+      )
+    ) {
+      throw new ClaimServiceError(
+        "INVALID_STATUS_TRANSITION",
+        `Cannot transition claim from ${existingClaim.status} to ${command.targetStatus}.`,
+        409,
+      );
+    }
+
+    // 4. Update only if the status has not changed concurrently.
+    const updateResult = await tx.claim.updateMany({
+      where: {
+        id: existingClaim.id,
+        organizationId: command.organizationId,
+        status: existingClaim.status,
+      },
+      data: {
+        status: command.targetStatus,
+      },
+    });
+
+    if (updateResult.count !== 1) {
+      throw new ClaimServiceError(
+        "CLAIM_STATE_CONFLICT",
+        "The claim was modified by another request. Refresh and try again.",
+        409,
+      );
+    }
+
+    // 5. Record the status change in the audit trail.
+    await tx.auditEvent.create({
+      data: {
+        organizationId: command.organizationId,
+        claimId: existingClaim.id,
+        actorType: command.actorType,
+        actorUserId: actor.id,
+        action: getClaimTransitionAuditAction(
+          command.targetStatus,
+        ),
+        metadata: {
+          previousStatus: existingClaim.status,
+          newStatus: command.targetStatus,
+          claimNumber: existingClaim.claimNumber,
+        },
+      },
+    });
+
+    // 6. Return the updated claim.
+    const updatedClaim = await tx.claim.findFirst({
+      where: {
+        id: existingClaim.id,
+        organizationId: command.organizationId,
+      },
+      select: claimSelection,
+    });
+
+    if (!updatedClaim) {
+      throw new Error("Claim disappeared after status update");
+    }
+
+    return updatedClaim;
+  });
 }
