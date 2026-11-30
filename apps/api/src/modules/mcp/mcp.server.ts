@@ -1,4 +1,3 @@
-
 import { McpServer } from "@modelcontextprotocol/server";
 import type { AuthInfo } from "@modelcontextprotocol/server";
 
@@ -34,6 +33,49 @@ function getPrincipal(authInfo?: AuthInfo): Principal | null {
   return {
     userId: extra.userId,
     organizationId: extra.organizationId,
+  };
+}
+
+// ============================================================
+// EVALUATOR TOOL RESTRICTIONS
+// ============================================================
+
+const EVALUATOR_ALLOWED_TOOLS = [
+  "create_supplier_claim_draft",
+  "list_supplier_claims",
+  "get_supplier_claim",
+] as const;
+
+function createToolAccessChecker(authInfo?: AuthInfo) {
+  const extra = authInfo?.extra as
+    | Record<string, unknown>
+    | undefined;
+
+  const isEvaluatorToken =
+    extra?.authType === "MCP_EVALUATOR";
+
+  const tokenAllowedTools = Array.isArray(extra?.allowedTools)
+    ? extra.allowedTools.filter(
+        (tool): tool is string => typeof tool === "string",
+      )
+    : [];
+
+  const evaluatorAllowlist = new Set<string>(
+    EVALUATOR_ALLOWED_TOOLS,
+  );
+
+  return (toolName: string): boolean => {
+    // Normal JWT users retain existing tool access.
+    if (!isEvaluatorToken) {
+      return true;
+    }
+
+    // Evaluator tokens must satisfy both the application
+    // allowlist and the token's database-stored permissions.
+    return (
+      evaluatorAllowlist.has(toolName) &&
+      tokenAllowedTools.includes(toolName)
+    );
   };
 }
 
@@ -136,262 +178,269 @@ export function createDockClaimMcpServer(authInfo?: AuthInfo) {
   });
 
   const principal = getPrincipal(authInfo);
+  const mayRegisterTool = createToolAccessChecker(authInfo);
 
   // ----------------------------------------------------------
   // TOOL 1: CREATE SUPPLIER CLAIM AND COMMUNICATION DOCUMENT
   // ----------------------------------------------------------
 
-  server.registerTool(
-    "create_supplier_claim_draft",
-    {
-      description:
-        "Create a draft supplier discrepancy claim in DockClaim " +
-        "and persist a professional supplier communication document. " +
-        "Claude should generate the natural-language document content. " +
-        "DockClaim independently validates quantities and calculates " +
-        "the discrepancy and recovery value. Supplier contact details " +
-        "are obtained from DockClaim's supplier records. " +
-        "The claim and initial document version are created atomically. " +
-        "Use the same idempotencyKey when retrying the exact same request.",
+  if (mayRegisterTool("create_supplier_claim_draft")) {
+    server.registerTool(
+      "create_supplier_claim_draft",
+      {
+        description:
+          "Create a draft supplier discrepancy claim in DockClaim " +
+          "and persist a professional supplier communication document. " +
+          "Claude should generate the natural-language document content. " +
+          "DockClaim independently validates quantities and calculates " +
+          "the discrepancy and recovery value. Supplier contact details " +
+          "are obtained from DockClaim's supplier records. " +
+          "The claim and initial document version are created atomically. " +
+          "Use the same idempotencyKey when retrying the exact same request.",
 
-      inputSchema: {
-        supplierName: z.string().trim().min(2).max(180),
+        inputSchema: {
+          supplierName: z.string().trim().min(2).max(180),
 
-        purchaseOrderNumber: z.string().trim().min(1).max(80),
+          purchaseOrderNumber: z.string().trim().min(1).max(80),
 
-        itemDescription: z.string().trim().min(1).max(200),
+          itemDescription: z.string().trim().min(1).max(200),
 
-        // Expected quantity for this specific delivery.
-        orderedQuantity: z.number().int().positive(),
+          // Expected quantity for this specific delivery.
+          orderedQuantity: z.number().int().positive(),
 
-        goodQuantity: z.number().int().min(0),
+          goodQuantity: z.number().int().min(0),
 
-        damagedQuantity: z.number().int().min(0),
+          damagedQuantity: z.number().int().min(0),
 
-        missingQuantity: z.number().int().min(0),
+          missingQuantity: z.number().int().min(0),
 
-        unitPrice: z.union([
-          z.string().trim().regex(/^\d{1,12}(\.\d{1,2})?$/),
-          z.number().finite().nonnegative(),
-        ]),
+          unitPrice: z.union([
+            z.string().trim().regex(/^\d{1,12}(\.\d{1,2})?$/),
+            z.number().finite().nonnegative(),
+          ]),
 
-        assigneeName: z.string().trim().min(1).max(120).optional(),
+          assigneeName: z.string().trim().min(1).max(120).optional(),
 
-        requestedRemedy: z.string().trim().min(1).max(500).optional(),
+          requestedRemedy: z.string().trim().min(1).max(500).optional(),
 
-        documentDraft: documentDraftSchema,
+          documentDraft: documentDraftSchema,
 
-        idempotencyKey: z.string().trim().min(1).max(128),
+          idempotencyKey: z.string().trim().min(1).max(128),
+        },
       },
-    },
-    async (input) => {
-      if (!principal) {
-        return errorResult("Authentication is required.");
-      }
+      async (input) => {
+        if (!principal) {
+          return errorResult("Authentication is required.");
+        }
 
-      try {
-        const result = await createClaimDraft({
-          organizationId: principal.organizationId,
-          actorUserId: principal.userId,
-          actorType: "MCP",
+        try {
+          const result = await createClaimDraft({
+            organizationId: principal.organizationId,
+            actorUserId: principal.userId,
+            actorType: "MCP",
 
-          input: {
-            supplierName: input.supplierName,
-            purchaseOrderNumber: input.purchaseOrderNumber,
-            itemDescription: input.itemDescription,
+            input: {
+              supplierName: input.supplierName,
+              purchaseOrderNumber: input.purchaseOrderNumber,
+              itemDescription: input.itemDescription,
 
-            orderedQuantity: input.orderedQuantity,
-            goodQuantity: input.goodQuantity,
-            damagedQuantity: input.damagedQuantity,
-            missingQuantity: input.missingQuantity,
+              orderedQuantity: input.orderedQuantity,
+              goodQuantity: input.goodQuantity,
+              damagedQuantity: input.damagedQuantity,
+              missingQuantity: input.missingQuantity,
 
-            unitPrice: input.unitPrice,
+              unitPrice: input.unitPrice,
 
-            idempotencyKey: input.idempotencyKey,
+              idempotencyKey: input.idempotencyKey,
 
-            ...(input.assigneeName
-              ? { assigneeName: input.assigneeName }
-              : {}),
+              ...(input.assigneeName
+                ? { assigneeName: input.assigneeName }
+                : {}),
 
-            ...(input.requestedRemedy
-              ? { requestedRemedy: input.requestedRemedy }
-              : {}),
+              ...(input.requestedRemedy
+                ? { requestedRemedy: input.requestedRemedy }
+                : {}),
 
-            documentDraft: {
-              subject: input.documentDraft.subject,
-              openingStatement:
-                input.documentDraft.openingStatement,
-              incidentDescription:
-                input.documentDraft.incidentDescription,
-              requestedResolutionText:
-                input.documentDraft.requestedResolutionText,
-              closingStatement:
-                input.documentDraft.closingStatement,
-              evidenceChecklist:
-                input.documentDraft.evidenceChecklist ?? [],
+              documentDraft: {
+                subject: input.documentDraft.subject,
+                openingStatement:
+                  input.documentDraft.openingStatement,
+                incidentDescription:
+                  input.documentDraft.incidentDescription,
+                requestedResolutionText:
+                  input.documentDraft.requestedResolutionText,
+                closingStatement:
+                  input.documentDraft.closingStatement,
+                evidenceChecklist:
+                  input.documentDraft.evidenceChecklist ?? [],
+              },
             },
-          },
-        });
+          });
 
-        const claim = result.claim;
+          const claim = result.claim;
 
-        const latestDocumentVersion =
-          claim.document?.versions[0] ?? null;
+          const latestDocumentVersion =
+            claim.document?.versions[0] ?? null;
 
-        return successResult({
-          success: true,
-          idempotentReplay: result.idempotentReplay,
+          return successResult({
+            success: true,
+            idempotentReplay: result.idempotentReplay,
 
-          claim: {
-            id: claim.id,
-            claimNumber: claim.claimNumber,
-            status: claim.status,
+            claim: {
+              id: claim.id,
+              claimNumber: claim.claimNumber,
+              status: claim.status,
 
-            supplier: {
-              id: claim.supplier.id,
-              name: claim.supplier.name,
+              supplier: {
+                id: claim.supplier.id,
+                name: claim.supplier.name,
+              },
+
+              purchaseOrderNumber: claim.purchaseOrderNumber,
+              itemDescription: claim.itemDescription,
+
+              orderedQuantity: claim.orderedQuantity,
+              goodQuantity: claim.goodQuantity,
+              damagedQuantity: claim.damagedQuantity,
+              missingQuantity: claim.missingQuantity,
+
+              discrepancyQuantity: claim.discrepancyQuantity,
+
+              unitPrice: claim.unitPrice.toString(),
+              claimValue: claim.claimValue.toString(),
+
+              requestedRemedy: claim.requestedRemedy,
+
+              assignee: claim.assignee
+                ? {
+                    id: claim.assignee.id,
+                    name: claim.assignee.name,
+                  }
+                : null,
+
+              createdAt: claim.createdAt.toISOString(),
             },
 
-            purchaseOrderNumber: claim.purchaseOrderNumber,
-            itemDescription: claim.itemDescription,
-
-            orderedQuantity: claim.orderedQuantity,
-            goodQuantity: claim.goodQuantity,
-            damagedQuantity: claim.damagedQuantity,
-            missingQuantity: claim.missingQuantity,
-
-            discrepancyQuantity: claim.discrepancyQuantity,
-
-            unitPrice: claim.unitPrice.toString(),
-            claimValue: claim.claimValue.toString(),
-
-            requestedRemedy: claim.requestedRemedy,
-
-            assignee: claim.assignee
+            document: claim.document
               ? {
-                  id: claim.assignee.id,
-                  name: claim.assignee.name,
+                  id: claim.document.id,
+                  currentVersionNumber:
+                    claim.document.currentVersionNumber,
+                  currentVersion: latestDocumentVersion,
                 }
               : null,
-
-            createdAt: claim.createdAt.toISOString(),
-          },
-
-          document: claim.document
-            ? {
-                id: claim.document.id,
-                currentVersionNumber:
-                  claim.document.currentVersionNumber,
-                currentVersion: latestDocumentVersion,
-              }
-            : null,
-        });
-      } catch (error) {
-        return caughtErrorResult(error);
-      }
-    },
-  );
+          });
+        } catch (error) {
+          return caughtErrorResult(error);
+        }
+      },
+    );
+  }
 
   // ----------------------------------------------------------
   // TOOL 2: LIST SUPPLIER CLAIMS
   // ----------------------------------------------------------
 
-  server.registerTool(
-    "list_supplier_claims",
-    {
-      description:
-        "List supplier discrepancy claims belonging to the authenticated organization. " +
-        "An optional status can filter the results.",
+  if (mayRegisterTool("list_supplier_claims")) {
+    server.registerTool(
+      "list_supplier_claims",
+      {
+        description:
+          "List supplier discrepancy claims belonging to the authenticated organization. " +
+          "An optional status can filter the results.",
 
-      inputSchema: {
-        status: claimStatusSchema.optional(),
+        inputSchema: {
+          status: claimStatusSchema.optional(),
+        },
       },
-    },
-    async (input) => {
-      if (!principal) {
-        return errorResult("Authentication is required.");
-      }
+      async (input) => {
+        if (!principal) {
+          return errorResult("Authentication is required.");
+        }
 
-      try {
-        const claims = await listClaims(
-          principal.organizationId,
-          input.status,
-        );
+        try {
+          const claims = await listClaims(
+            principal.organizationId,
+            input.status,
+          );
 
-        return successResult({
-          success: true,
-          count: claims.length,
+          return successResult({
+            success: true,
+            count: claims.length,
 
-          claims: claims.map((claim) => ({
-            id: claim.id,
-            claimNumber: claim.claimNumber,
-            supplier: claim.supplier.name,
-            purchaseOrderNumber: claim.purchaseOrderNumber,
-            itemDescription: claim.itemDescription,
-            discrepancyQuantity: claim.discrepancyQuantity,
-            claimValue: claim.claimValue.toString(),
-            status: claim.status,
-            assignee: claim.assignee?.name ?? null,
-            createdAt: claim.createdAt.toISOString(),
-          })),
-        });
-      } catch (error) {
-        return caughtErrorResult(error);
-      }
-    },
-  );
+            claims: claims.map((claim) => ({
+              id: claim.id,
+              claimNumber: claim.claimNumber,
+              supplier: claim.supplier.name,
+              purchaseOrderNumber: claim.purchaseOrderNumber,
+              itemDescription: claim.itemDescription,
+              discrepancyQuantity: claim.discrepancyQuantity,
+              claimValue: claim.claimValue.toString(),
+              status: claim.status,
+              assignee: claim.assignee?.name ?? null,
+              createdAt: claim.createdAt.toISOString(),
+            })),
+          });
+        } catch (error) {
+          return caughtErrorResult(error);
+        }
+      },
+    );
+  }
 
   // ----------------------------------------------------------
   // TOOL 3: GET SUPPLIER CLAIM AND DOCUMENT HISTORY
   // ----------------------------------------------------------
 
-  server.registerTool(
-    "get_supplier_claim",
-    {
-      description:
-        "Retrieve a supplier discrepancy claim, its editable supplier " +
-        "communication document, document version history and audit history. " +
-        "Use this tool to inspect the latest human-edited document version.",
+  if (mayRegisterTool("get_supplier_claim")) {
+    server.registerTool(
+      "get_supplier_claim",
+      {
+        description:
+          "Retrieve a supplier discrepancy claim, its editable supplier " +
+          "communication document, document version history and audit history. " +
+          "Use this tool to inspect the latest human-edited document version.",
 
-      inputSchema: {
-        claimId: z.string().uuid(),
+        inputSchema: {
+          claimId: z.string().uuid(),
+        },
       },
-    },
-    async (input) => {
-      if (!principal) {
-        return errorResult("Authentication is required.");
-      }
-
-      try {
-        const claim = await getClaimById(
-          principal.organizationId,
-          input.claimId,
-        );
-
-        if (!claim) {
-          return errorResult("Claim not found.");
+      async (input) => {
+        if (!principal) {
+          return errorResult("Authentication is required.");
         }
 
-        const {
-          unitPrice,
-          claimValue,
-          ...claimData
-        } = claim;
+        try {
+          const claim = await getClaimById(
+            principal.organizationId,
+            input.claimId,
+          );
 
-        return successResult({
-          success: true,
+          if (!claim) {
+            return errorResult("Claim not found.");
+          }
 
-          claim: {
-            ...claimData,
-            unitPrice: unitPrice.toString(),
-            claimValue: claimValue.toString(),
-          },
-        });
-      } catch (error) {
-        return caughtErrorResult(error);
-      }
-    },
-  );
+          const {
+            unitPrice,
+            claimValue,
+            ...claimData
+          } = claim;
+
+          return successResult({
+            success: true,
+
+            claim: {
+              ...claimData,
+              unitPrice: unitPrice.toString(),
+              claimValue: claimValue.toString(),
+            },
+          });
+        } catch (error) {
+          return caughtErrorResult(error);
+        }
+      },
+    );
+  }
 
   return server;
 }
