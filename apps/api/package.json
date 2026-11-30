@@ -15,7 +15,10 @@
     "db:seed": "tsx scripts/seed.ts",
     "test:unit": "node --import tsx --test tests/claims/claim-domain.test.ts",
     "db:claim-check": "tsx scripts/claim-service-check.ts",
-    "db:lifecycle-check": "tsx scripts/claim-lifecycle-check.ts"
+    "db:lifecycle-check": "tsx scripts/claim-lifecycle-check.ts",
+    "mcp:evaluator:issue": "tsx scripts/issue-mcp-evaluator-token.ts",
+    "mcp:evaluator:revoke": "tsx scripts/revoke-mcp-evaluator-token.ts",
+    "prisma:migrate:deploy": "prisma migrate deploy"
   },
   "dependencies": {
     "@modelcontextprotocol/express": "^2.0.2",
